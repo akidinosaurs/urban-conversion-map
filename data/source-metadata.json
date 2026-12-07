@@ -1,0 +1,12 @@
+{
+  "retrieved_at": "2026-12-07T08:11:30+00:00",
+  "endpoint": "https://overpass-api.de/api/interpreter",
+  "query": "overpass-query.txt",
+  "coverage_bbox": [
+    139.648,
+    35.565,
+    139.672,
+    35.584
+  ],
+  "note": "Preserve this acquisition record when reconverting the same source. Update it only when downloading a fresh response."
+}
