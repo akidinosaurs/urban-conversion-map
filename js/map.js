@@ -5,12 +5,15 @@
   const COLORS = { building:'#d4dace',parking:'#e4d7b9',road:'#ffffff',rail:'#a7b3a0',park:'#d5e1c5',water:'#bfd5d7' };
   const escape = (v) => String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   class UrbanMap {
-    constructor({element, origin, onSelect, onMessage}) {
+    constructor({element, origin, onSelect, onInspect, onMessage}) {
       this.svg = element; this.origin = origin; this.onSelect = onSelect; this.onMessage = onMessage;
       this.features = []; this.candidates = []; this.selected = null; this.color = '#b98841';
-      this.layers = { buildings:true, parking:true, radius:true }; this.radius = 800; this.camera = {x:0,y:0,scale:.5};
+      this.onInspect=onInspect;this.parcels=[];this.featureIndex=new Map();this.inspectionTarget='building';this.inspectionMode=false;this.inspected=null;
+      this.layers = { buildings:true, parking:true, radius:true,parcels:false }; this.radius = 800; this.camera = {x:0,y:0,scale:.5};
       this.svg.innerHTML = '<defs><pattern id="map-grid" width="50" height="50" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".6" fill="#dfe4d7"/></pattern></defs><rect width="100%" height="100%" fill="url(#map-grid)"/><g id="world"><g id="context"></g><g id="distance-ring"></g><g id="candidate-shapes"></g></g><g id="map-labels"></g>';
       this.world = this.svg.querySelector('#world');
+      this.svg.querySelector('#candidate-shapes').insertAdjacentHTML('beforebegin','<g id="parcel-shapes"></g>');
+      this.world.insertAdjacentHTML('beforeend','<g id="inspected-shape" pointer-events="none"></g>');
       this.resizeObserver = new ResizeObserver(() => {this.resize();}); this.resizeObserver.observe(this.svg.parentElement);
       this.bind(); this.reset();
     }
@@ -34,7 +37,7 @@
       const mobile=innerWidth<=800;
       this.camera = {x:(this.width||1000)*(mobile?.52:.39),y:(this.height||700)*(mobile?.30:.46),scale:mobile?.34:Math.min(.58,Math.max(.28,((this.width||1000)-310)/1800))};
       this.updateCamera();
-      if(this.mb)this.mb.jumpTo({center:this.origin,zoom:14.7,pitch:0,bearing:0,padding:{right:mobile?0:280,bottom:mobile?230:70,top:30,left:0}});
+      if(this.mb)this.mb.jumpTo({center:this.origin,zoom:14.7,pitch:this.is3d?50:0,bearing:0,padding:{right:mobile?0:280,bottom:mobile?230:70,top:30,left:0}});
     }
     zoom(factor) {
       if(this.mb){factor>1?this.mb.zoomIn():this.mb.zoomOut();return;}
@@ -71,9 +74,12 @@
         this.camera.x=drag.cx+e.clientX-drag.x;this.camera.y=drag.cy+e.clientY-drag.y;this.updateCamera();
       });
       const finish=e=>{
-        if(!this.moved && drag){const r=this.svg.getBoundingClientRect();const x=e.clientX-r.left,y=e.clientY-r.top;const shapes=this.svg.querySelectorAll('[data-candidate]');
-          // Pointer capture retargets the release, so hit-test at the release point.
-          for(const node of [...shapes].reverse()) {if(node.isPointInFill && node.isPointInFill(new DOMPoint((x-this.camera.x)/this.camera.scale,(y-this.camera.y)/this.camera.scale))) {this.onSelect(node.dataset.candidate);break;}}
+        if(!this.moved && drag){
+          const hits=document.elementsFromPoint(e.clientX,e.clientY);
+          const candidate=hits.find(n=>n.dataset?.candidate);
+          const feature=hits.find(n=>n.dataset?.feature&&(!this.inspectionMode||this.featureIndex.get(n.dataset.feature)?.properties.kind===this.inspectionTarget));
+          if(candidate&&!this.inspectionMode)this.onSelect(candidate.dataset.candidate);
+          else if(feature)this.onInspect?.(this.featureIndex.get(feature.dataset.feature));
         }
         this.pointers.delete(e.pointerId);drag=null;
       };
@@ -83,16 +89,37 @@
     }
     setData(features, origin, bbox) {
       this.features=features;this.origin=origin;this.bbox=bbox;
+      this.updateFeatureIndex();
       const output=[];
       for(const kind of ['park','water','building','parking','road','rail']) {
         const paths=this.features.filter(f=>f.properties.kind===kind).map(f=>{
           const line=['road','rail','water'].includes(kind);
           const width=kind==='road'?(['primary','secondary','tertiary'].includes(f.properties.highway)?6:2.5):kind==='rail'?2.5:kind==='water'?7:.35;
-          return `<path d="${this.path(f.geometry)}" fill="${line?'none':COLORS[kind]}" stroke="${line?COLORS[kind]:kind==='parking'?'#cfbd98':'#c6cebd'}" stroke-width="${width}" vector-effect="non-scaling-stroke" ${kind==='rail'?'stroke-dasharray="6 3"':''}/>`;
+          return `<path ${kind==='building'?`data-feature="${escape(f.properties.id)}"`:''} d="${this.path(f.geometry)}" fill="${line?'none':COLORS[kind]}" stroke="${line?COLORS[kind]:kind==='parking'?'#cfbd98':'#c6cebd'}" stroke-width="${width}" vector-effect="non-scaling-stroke" ${kind==='rail'?'stroke-dasharray="6 3"':''}/>`;
         }).join('');output.push(`<g data-layer="${kind}">${paths}</g>`);
       }
       this.svg.querySelector('#context').innerHTML=output.join('');this.setRadius(this.radius);this.setLayers(this.layers);this.reset();
       if(this.mb?.getSource('context'))this.mb.getSource('context').setData(this.mbData());
+      if(this.mb&&this.rendererName==='MapLibre')this.refreshStationMarkers();
+      this.inspected=null;this.setInspected(null);
+    }
+    updateFeatureIndex(){this.featureIndex=new Map([...this.features,...this.parcels].map(f=>[f.properties.id,f]));}
+    refreshStationMarkers(){
+      for(const marker of this.stationMarkers||[])marker.remove();this.stationMarkers=[];
+      if(!this.mb||this.rendererName!=='MapLibre')return;
+      for(const f of this.features.filter(f=>f.properties.kind==='station')){const el=document.createElement('span');el.className='station-marker';el.textContent=f.properties.name;this.stationMarkers.push(new this.rendererLibrary.Marker({element:el}).setLngLat(f.geometry.coordinates).addTo(this.mb));}
+    }
+    setParcels(parcels){
+      this.parcels=parcels;this.updateFeatureIndex();
+      this.svg.querySelector('#parcel-shapes').innerHTML=parcels.map(f=>`<path data-feature="${escape(f.properties.id)}" d="${this.path(f.geometry)}" fill="#b66d54" fill-opacity=".07" stroke="#b66d54" stroke-width="1.2" vector-effect="non-scaling-stroke"/>`).join('');
+      if(this.mb?.getSource('parcels'))this.mb.getSource('parcels').setData(turf.featureCollection(parcels));
+      this.setLayers(this.layers);
+    }
+    setInspectMode(enabled,target='building'){this.inspectionMode=enabled;this.inspectionTarget=target;}
+    setInspected(feature){
+      this.inspected=feature;
+      this.svg.querySelector('#inspected-shape').innerHTML=feature?`<path d="${this.path(feature.geometry)}" fill="#527c9d" fill-opacity=".22" stroke="#315d7d" stroke-width="2.5" vector-effect="non-scaling-stroke"/>`:'';
+      if(this.mb?.getSource('inspected'))this.mb.getSource('inspected').setData(turf.featureCollection(feature?[feature]:[]));
     }
     setRadius(radius) {
       this.radius=radius;
@@ -110,6 +137,8 @@
       this.svg.querySelector('#distance-ring').setAttribute('display',layers.radius?'':'none');
       if(this.mb?.getLayer('radius'))this.mb.setLayoutProperty('radius','visibility',layers.radius?'visible':'none');
       if(this.mb?.getLayer('building-3d'))this.mb.setLayoutProperty('building-3d','visibility',layers.buildings&&this.is3d?'visible':'none');
+      this.svg.querySelector('#parcel-shapes').setAttribute('display',layers.parcels?'':'none');
+      for(const id of ['parcel-fill','parcel-line'])if(this.mb?.getLayer(id))this.mb.setLayoutProperty(id,'visibility',layers.parcels?'visible':'none');
       this.renderLabels();
     }
     setCandidates(candidates,selected,color) {
@@ -136,6 +165,7 @@
         const coord=turf.centroid(turf.feature(c.geometry)).geometry.coordinates;const [x,y]=this.screen(coord);
         labels.push(`<g transform="translate(${x},${y})" pointer-events="none"><circle r="10" fill="${c.id===this.selected?'#536745':this.color}" stroke="white" stroke-width="1.5"/><text text-anchor="middle" y="3.5" fill="white" font-size="9" font-weight="600">${i+1}</text></g>`);
       });
+      if(this.layers.parcels&&this.camera.scale>=.7)for(const f of this.parcels){const[x,y]=this.screen(turf.centroid(f).geometry.coordinates);labels.push(`<text x="${x}" y="${y}" font-size="9" text-anchor="middle" fill="#a65d47" class="map-label">${escape(f.properties.parcel_number)}</text>`);}
       this.svg.querySelector('#map-labels').innerHTML=labels.join('');
     }
     focus(candidate) {
@@ -146,20 +176,24 @@
     }
     mbData() {
       return turf.featureCollection(this.features.map(f=>{
-        const p=f.properties;let height=0;const raw=String(p.height||'');
-        if(/^\d+(\.\d+)?\s*(m)?$/.test(raw))height=parseFloat(raw);
-        else if(/^\d+(\.\d+)?$/.test(String(p['building:levels']||'')))height=parseFloat(p['building:levels'])*3;
+        const p=f.properties;let height=0;const raw=String(p.height||'');const levels=Number(p['building:levels']);
+        if(/^\d+(\.\d+)?\s*(m)?$/.test(raw)&&parseFloat(raw)>0&&parseFloat(raw)<=500)height=parseFloat(raw);
+        else if(Number.isFinite(levels)&&levels>0&&levels<=150)height=levels*3;
         return {...f,properties:{...p,display_height:Math.min(height,500)}};
       }));
     }
-    async enableMapbox(token) {
+    async enableMapbox(token) {return this.enableRenderer('mapbox',token);}
+    async enableMapLibre(){return this.enableRenderer('maplibre');}
+    async enableRenderer(engine,token) {
       this.disableMapbox();
-      if(!root.mapboxgl)await new Promise((resolve,reject)=>{const script=document.createElement('script');script.src='vendor/mapbox-gl.js';script.onload=resolve;script.onerror=()=>reject(new Error('Mapboxのライブラリを読み込めませんでした。'));document.head.append(script);});
-      if(!root.mapboxgl.supported())throw new Error('WebGLが利用できません。2D地図を使ってください。');
-      root.mapboxgl.accessToken=token;
-      const map=new root.mapboxgl.Map({container:'mapbox',center:this.origin,zoom:14.8,dragRotate:false,touchPitch:false,attributionControl:true,style:{version:8,glyphs:'mapbox://fonts/mapbox/{fontstack}/{range}.pbf',sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#f0f2ea'}}]}});
+      const isMapbox=engine==='mapbox';const globalName=isMapbox?'mapboxgl':'maplibregl';
+      if(!root[globalName])await new Promise((resolve,reject)=>{const script=document.createElement('script');script.src=isMapbox?'vendor/mapbox-gl.js':'vendor/maplibre-gl.js';script.onload=resolve;script.onerror=()=>reject(new Error('地図ライブラリを読み込めませんでした。'));document.head.append(script);});
+      const library=root[globalName];if(library.supported&&!library.supported())throw new Error('WebGLが利用できません。2D地図を使ってください。');
+      if(isMapbox)library.accessToken=token;this.rendererName=isMapbox?'Mapbox':'MapLibre';this.rendererLibrary=library;
+      const style={version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#f0f2ea'}}]};if(isMapbox)style.glyphs='mapbox://fonts/mapbox/{fontstack}/{range}.pbf';
+      const map=new library.Map({container:'mapbox',center:this.origin,zoom:14.8,dragRotate:false,touchPitch:false,attributionControl:true,style});
       map.touchZoomRotate.disableRotation();
-      map.addControl(new root.mapboxgl.ScaleControl({maxWidth:90,unit:'metric'}),'top-left');
+      map.addControl(new library.ScaleControl({maxWidth:90,unit:'metric'}),'top-left');
       this.mb=map;let ready=false;
       map.on('error',()=>{if(this.mb!==map)return;this.disableMapbox();this.onMessage('Mapboxの通信または描画に失敗したため、同梱データの2D地図に戻しました。');});
       await new Promise((resolve,reject)=>{
@@ -172,31 +206,44 @@
             map.addLayer({id:kind,type:line?'line':'fill',source:'context',filter:['==',['get','kind'],kind],paint:line?{'line-color':COLORS[kind],'line-width':kind==='road'?3:2}:{'fill-color':COLORS[kind],'fill-outline-color':kind==='parking'?'#cdbd98':'#c4ccbb'}});
           }
           map.addLayer({id:'building-3d',type:'fill-extrusion',source:'context',filter:['all',['==',['get','kind'],'building'],['>', ['get','display_height'],0]],layout:{visibility:'none'},paint:{'fill-extrusion-color':'#c2ccba','fill-extrusion-height':['get','display_height'],'fill-extrusion-opacity':.85}});
+          map.addSource('parcels',{type:'geojson',data:turf.featureCollection(this.parcels)});
+          map.addLayer({id:'parcel-fill',type:'fill',source:'parcels',paint:{'fill-color':'#b66d54','fill-opacity':.07}});
+          map.addLayer({id:'parcel-line',type:'line',source:'parcels',paint:{'line-color':'#b66d54','line-width':1.5}});
           map.addSource('radius',{type:'geojson',data:turf.featureCollection([])});map.addLayer({id:'radius',type:'line',source:'radius',paint:{'line-color':'#9da98f','line-dasharray':[3,4],'line-width':1}});
           map.addSource('candidates',{type:'geojson',data:turf.featureCollection([])});
           map.addLayer({id:'candidate-fill',type:'fill',source:'candidates',paint:{'fill-color':['case',['get','selected'],'#65794f',['get','color']],'fill-opacity':.6}});
           map.addLayer({id:'candidate-outline',type:'line',source:'candidates',paint:{'line-color':['case',['get','selected'],'#34482b',['get','color']],'line-width':['case',['get','selected'],3,1.5]}});
-          map.addLayer({id:'stations',type:'symbol',source:'context',filter:['==',['get','kind'],'station'],layout:{'text-field':['get','name'],'text-font':['DIN Pro Medium','Arial Unicode MS Regular'],'text-size':13,'text-allow-overlap':false},paint:{'text-color':'#536448','text-halo-color':'white','text-halo-width':2}});
-          map.on('click','candidate-fill',e=>{if(e.features?.[0])this.onSelect(e.features[0].properties.id);});
+          if(isMapbox)map.addLayer({id:'stations',type:'symbol',source:'context',filter:['==',['get','kind'],'station'],layout:{'text-field':['get','name'],'text-font':['DIN Pro Medium','Arial Unicode MS Regular'],'text-size':13,'text-allow-overlap':false},paint:{'text-color':'#536448','text-halo-color':'white','text-halo-width':2}});
+          else this.refreshStationMarkers();
+          map.addSource('inspected',{type:'geojson',data:turf.featureCollection([])});map.addLayer({id:'inspected',type:'line',source:'inspected',paint:{'line-color':'#315d7d','line-width':3}});
+          map.on('click',e=>{
+            const hits=map.queryRenderedFeatures(e.point,{layers:['candidate-fill','parcel-fill','building','building-3d']});
+            const candidate=hits.find(f=>f.layer.id==='candidate-fill');
+            if(candidate&&!this.inspectionMode){this.onSelect(candidate.properties.id);return;}
+            const wanted=this.inspectionMode?this.inspectionTarget:undefined;
+            const hit=hits.find(f=>f.layer.id!=='candidate-fill'&&(!wanted||(wanted==='parcel'?f.layer.id==='parcel-fill':['building','building-3d'].includes(f.layer.id))));
+            if(hit)this.onInspect?.(this.featureIndex.get(hit.properties.id));
+          });
           map.on('mouseenter','candidate-fill',()=>{map.getCanvas().style.cursor='pointer';});map.on('mouseleave','candidate-fill',()=>{map.getCanvas().style.cursor='';});
-          this.setRadius(this.radius);this.setLayers(this.layers);this.setCandidates(this.candidates,this.selected,this.color);this.reset();
+          this.setRadius(this.radius);this.setLayers(this.layers);this.setCandidates(this.candidates,this.selected,this.color);this.setInspected(this.inspected);this.reset();
           // Keep the SVG visible until workers have loaded all data and rendered.
           map.once('idle',()=>{if(this.mb!==map)return;clearTimeout(timeout);ready=true;
-            document.body.classList.add('mapbox-active');document.getElementById('map-mode').textContent='Mapbox · 2D';document.getElementById('toggle-3d').disabled=false;resolve();
+            document.body.classList.add('mapbox-active');document.getElementById('map-mode').textContent=this.rendererName+' · 2D';document.getElementById('toggle-3d').disabled=false;resolve();
           });
         });
       });
     }
     disableMapbox() {
+      for(const marker of this.stationMarkers||[])marker.remove();this.stationMarkers=[];
       if(this.mb){const old=this.mb;this.mb=null;old.remove();}
-      this.is3d=false;document.body.classList.remove('mapbox-active');document.getElementById('map-mode').textContent='2D · 公開地物';const button=document.getElementById('toggle-3d');button.disabled=true;button.textContent='3D';
+      this.is3d=false;document.body.classList.remove('mapbox-active');document.getElementById('map-mode').textContent='2D · 公開地物';const button=document.getElementById('toggle-3d');button.disabled=false;button.textContent='3D';button.setAttribute('aria-label','3D表示に切り替える');
     }
     toggle3d() {
       if(!this.mb)return;this.is3d=!this.is3d;
       this.mb.setLayoutProperty('building-3d','visibility',this.is3d&&this.layers.buildings?'visible':'none');
       this.mb.easeTo({pitch:this.is3d?50:0,duration:matchMedia('(prefers-reduced-motion: reduce)').matches?0:600});
-      document.getElementById('toggle-3d').textContent=this.is3d?'2D':'3D';document.getElementById('toggle-3d').setAttribute('aria-label',this.is3d?'2D表示に切り替える':'3D表示に切り替える');document.getElementById('map-mode').textContent=this.is3d?'Mapbox · 3D':'Mapbox · 2D';
-      if(this.is3d)this.onMessage('高さタグのある建物のみ立体表示。階数タグからの高さは1階3mの概算です。');
+      document.getElementById('toggle-3d').textContent=this.is3d?'2D':'3D';document.getElementById('toggle-3d').setAttribute('aria-label',this.is3d?'2D表示に切り替える':'3D表示に切り替える');document.getElementById('map-mode').textContent=this.rendererName+(this.is3d?' · 3D':' · 2D');
+      if(this.is3d)this.onMessage('PLATEAU高さ属性を優先して立体表示。OSM等の階数のみの場合は1階3mの概算。屋根形状は再現しません。');
     }
   }
   root.UrbanMap=UrbanMap;

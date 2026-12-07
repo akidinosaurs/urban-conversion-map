@@ -1,0 +1,64 @@
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const root=path.resolve(__dirname,'..');
+const base=process.env.TEST_BASE_URL||'http://127.0.0.1:3001/';
+(async()=>{
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+  const context=await browser.newContext({viewport:{width:1440,height:1000}});
+  const page=await context.newPage(),errors=[],leaks=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('request',r=>{if((r.postData()||'').includes('LOCAL_TEST_ONLY'))leaks.push(r.url());});
+  await page.goto(base);await page.waitForSelector('.candidate-card');
+  assert.ok((await page.locator('#dataset-status').innerText()).includes('12,895'));
+  assert.equal(await page.locator('.scenario-card').count(),7);
+  assert.equal(await page.locator('[data-layer=building] path').count(),12895);
+  assert.equal(await page.locator('#parcel-shapes path').count(),69);
+  for(const scenario of ['autonomous','drone','resilience']){
+    await page.locator(`[data-scenario=${scenario}]`).click();assert.ok(await page.locator('.candidate-card').count()>0);
+    await page.locator('.candidate-card').first().click();assert.ok((await page.locator('#results').innerText()).includes('未判定'));
+  }
+  await page.locator('[data-scenario=drone]').click();
+  await page.screenshot({path:path.join(root,'docs/plateau-desktop.png')});
+  await page.locator('#geo-tab').click();await page.locator('[data-inspect]').first().click();
+  assert.ok((await page.locator('#geo-detail').innerText()).includes('2022'));assert.ok(!(await page.locator('#geo-detail').innerText()).includes('9999'));
+  await page.locator('#inspection-target').selectOption('parcel');
+  const parcel=JSON.parse(fs.readFileSync(path.join(root,'data/cadastral-parcels.geojson'))).features[0];
+  await page.locator('#geo-search').fill(parcel.properties.id);await page.locator('[data-inspect]').first().click();
+  assert.ok((await page.locator('#geo-detail').innerText()).includes(parcel.properties.parcel_number));
+  await page.locator('#header-settings').click();
+  const csv='地物ID,地目,地積_m2,所有者,権利メモ,取得日\n'+parcel.properties.id+',宅地,321.5,LOCAL_TEST_ONLY,"<script>window.LEAKED=true</script>",2026-12-07\n';
+  await page.locator('#registry-file').setInputFiles({name:'local-only.csv',mimeType:'text/csv',buffer:Buffer.from(csv)});
+  await page.waitForFunction(()=>document.getElementById('registry-status').textContent.includes('照合1件'));
+  await page.keyboard.press('Escape');assert.ok((await page.locator('#geo-detail').innerText()).includes('LOCAL_TEST_ONLY'));
+  assert.equal(await page.evaluate(()=>window.LEAKED),undefined);
+  assert.equal(await page.evaluate(()=>JSON.stringify(window.URBAN_PARCEL_DATA).includes('LOCAL_TEST_ONLY')),false);
+  assert.equal(await page.evaluate(()=>JSON.stringify(localStorage).includes('LOCAL_TEST_ONLY')),false);
+  const dlPromise=page.waitForEvent('download');await page.locator('#export-button').click();const download=await dlPromise;
+  const exported=fs.readFileSync(await download.path(),'utf8');assert.ok(!exported.includes('LOCAL_TEST_ONLY'));assert.equal(JSON.parse(exported).metadata.registry_records_included,false);
+  await page.locator('#header-settings').click();await page.locator('#registry-clear').click();await page.keyboard.press('Escape');assert.ok(!(await page.locator('#geo-detail').innerText()).includes('LOCAL_TEST_ONLY'));
+  await page.addScriptTag({url:base+'vendor/maplibre-gl.js'});await page.evaluate(()=>{const Original=maplibregl.Map;maplibregl.Map=class extends Original{constructor(options){super(options);window.testMap=this;}};});
+  await page.locator('#toggle-3d').click();await page.waitForFunction(()=>document.body.classList.contains('mapbox-active')&&document.getElementById('map-mode').textContent.includes('3D'),null,{timeout:30000});
+  // Read the canvas after animation, not an early blank frame.
+  await page.waitForFunction(()=>testMap.getPitch()>49&&!testMap.isMoving());
+  assert.ok(await page.evaluate(()=>testMap.queryRenderedFeatures({layers:['building-3d']}).length>100));
+  assert.ok(await page.evaluate(()=>testMap.getSource('context')._data.features.filter(f=>f.properties.kind==='building').every(f=>f.properties.display_height<=203.5)));
+  await page.locator('#geo-tab').click();await page.locator('#inspection-target').selectOption('building');
+  await page.screenshot({path:path.join(root,'docs/plateau-3d.png')});
+  assert.ok((await page.locator('#map-mode').innerText()).includes('MapLibre'));
+  await page.locator('#header-settings').click();await page.locator('#clear-token').click();await page.keyboard.press('Escape');
+  await page.locator('#building-source').selectOption('osm');assert.ok((await page.locator('#dataset-status').innerText()).includes('10,574'));
+  await page.locator('#building-source').selectOption('plateau');assert.ok((await page.locator('#dataset-status').innerText()).includes('12,895'));
+  assert.deepEqual(leaks,[]);
+  const mobile=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});mobile.on('pageerror',e=>errors.push(e.message));
+  await mobile.goto(base);await mobile.waitForSelector('.candidate-card');
+  assert.equal(await mobile.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await mobile.locator('#geo-tab').click();await mobile.locator('#inspection-target').selectOption('parcel');
+  await mobile.locator('[data-inspect]').first().click();assert.ok(await mobile.locator('#geo-detail').isVisible());
+  await mobile.screenshot({path:path.join(root,'docs/plateau-mobile.png'),fullPage:true});
+  // A fresh tab cannot recover another tab's imported registry information.
+  assert.ok(!(await mobile.locator('#results').innerText()).includes('LOCAL_TEST_ONLY'));
+  await browser.close();assert.deepEqual(errors,[]);
+  console.log('PLATEAU shapes, public parcels, seven scenarios, local-only registry data, XSS escaping, export separation, token-free 3D, comparison mode and mobile passed.');
+})().catch(e=>{console.error(e);process.exit(1);});

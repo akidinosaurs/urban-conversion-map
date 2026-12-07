@@ -1,0 +1,35 @@
+{
+  "data": {
+    "datasets": [
+      {
+        "id": "d_14133_bldg",
+        "name": "建築物モデル（中原区）",
+        "year": 2022,
+        "openDataUrl": "https://www.geospatial.jp/ckan/dataset/plateau-14130-kawasaki-shi-2022",
+        "items": [
+          {
+            "id": "di_14133_bldg_lod1",
+            "name": "LOD1",
+            "url": "https://assets.cms.plateau.reearth.io/assets/60/ec803d-7bbd-4574-b6f2-809ffc580419/14130_kawasaki-shi_city_2022_citygml_4_op_bldg_3dtiles_14133_nakahara-ku_lod1/tileset.json",
+            "format": "CESIUM3DTILES",
+            "lod": 1
+          },
+          {
+            "id": "di_14133_bldg_lod2",
+            "name": "LOD2",
+            "url": "https://assets.cms.plateau.reearth.io/assets/ac/c9d592-4f94-4a3b-9fe8-62f0d379950f/14130_kawasaki-shi_city_2022_citygml_4_op_bldg_3dtiles_14133_nakahara-ku_lod2/tileset.json",
+            "format": "CESIUM3DTILES",
+            "lod": 2
+          },
+          {
+            "id": "di_14133_bldg_lod2_no_texture",
+            "name": "LOD2（テクスチャなし）",
+            "url": "https://assets.cms.plateau.reearth.io/assets/2b/61e6e4-6a1e-4d1b-900a-87199253b2cc/14130_kawasaki-shi_city_2022_citygml_4_op_bldg_3dtiles_14133_nakahara-ku_lod2_no_texture/tileset.json",
+            "format": "CESIUM3DTILES",
+            "lod": 2
+          }
+        ]
+      }
+    ]
+  }
+}

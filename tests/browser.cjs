@@ -1,4 +1,4 @@
-/* Requires Playwright. Start a static server at port 3000, then:
+/* Requires Playwright. Start a static server at port 3001, then:
    node tests/browser.cjs
    CHROMIUM_PATH=/usr/bin/chromium node tests/browser.cjs
 */
@@ -11,10 +11,10 @@ const root=path.resolve(__dirname,'..');
   const b=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
   const page=await b.newPage({viewport:{width:1440,height:1000}});const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
-  await page.goto('http://127.0.0.1:3000/');await page.waitForSelector('.candidate-card');
+  await page.goto('http://127.0.0.1:3001/');await page.waitForSelector('.candidate-card');await page.locator('#building-source').selectOption('osm');
   assert.ok((await page.locator('#dataset-status').innerText()).includes('10,574'));
   assert.equal(await page.locator('.candidate-card').count(),17);
-  await page.screenshot({path:path.join(root,'docs/desktop.png')});
+  // Original OSM comparison mode still works; current screenshots live in public-layers tests.
   await page.locator('.candidate-card').first().click();
   assert.equal(await page.locator('#detail-tab').getAttribute('aria-selected'),'true');
   assert.ok((await page.locator('.detail-title').textContent()).includes('駐車場'));
@@ -48,16 +48,16 @@ const root=path.resolve(__dirname,'..');
   await page.locator('[data-scenario=assembly]').click();
   const transform=await page.locator('#world').getAttribute('transform');await page.locator('#zoom-in').click();assert.notEqual(await page.locator('#world').getAttribute('transform'),transform);await page.locator('#reset-map').click();
   await page.locator('#layer-buildings').uncheck();assert.equal(await page.locator('[data-layer=building]').getAttribute('display'),'none');await page.locator('#layer-buildings').check();
-  const mobile=await b.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});mobile.on('pageerror',e=>errors.push(e.message));await mobile.goto('http://127.0.0.1:3000/');await mobile.waitForSelector('.candidate-card');
+  const mobile=await b.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});mobile.on('pageerror',e=>errors.push(e.message));await mobile.goto('http://127.0.0.1:3001/');await mobile.waitForSelector('.candidate-card');
   assert.equal(await mobile.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-  await mobile.screenshot({path:path.join(root,'docs/mobile.png'),fullPage:true});
+  // Responsive screenshot is captured by public-layers tests.
   await mobile.locator('.candidate-card').first().click();assert.equal(await mobile.locator('#detail-tab').getAttribute('aria-selected'),'true');
   // Deny external requests: default functionality must use bundled assets only.
-  const local=await b.newPage();await local.route('**/*',route=>route.request().url().startsWith('http://127.0.0.1:3000/')?route.continue():route.abort());await local.goto('http://127.0.0.1:3000/');await local.waitForSelector('.candidate-card');assert.equal(await local.locator('.candidate-card').count(),17);
+  const local=await b.newPage();await local.route('**/*',route=>route.request().url().startsWith('http://127.0.0.1:3001/')?route.continue():route.abort());await local.goto('http://127.0.0.1:3001/');await local.waitForSelector('.candidate-card');assert.equal(await local.locator('.candidate-card').count(),17);
   // Exercise the actual Mapbox renderer with local GeoJSON only. This verifies
   // rendering, not token validity or access to Mapbox's paid network services.
   local.on('pageerror',e=>errors.push(e.message));
-  await local.addScriptTag({url:'http://127.0.0.1:3000/vendor/mapbox-gl.js'});
+  await local.addScriptTag({url:'http://127.0.0.1:3001/vendor/mapbox-gl.js'});
   await local.evaluate(()=>{const Original=mapboxgl.Map;mapboxgl.Map=class extends Original{constructor(options){super(options);window.testMap=this;}};});
   await local.locator('#settings-button').click();await local.locator('#mapbox-token').fill('pk.invalid');await local.locator('#token-form button[type=submit]').click();
   await local.waitForFunction(()=>document.body.classList.contains('mapbox-active'),null,{timeout:25000});
@@ -65,10 +65,10 @@ const root=path.resolve(__dirname,'..');
   assert.ok(await local.evaluate(()=>testMap.queryRenderedFeatures({layers:['candidate-fill']}).length>0));
   await local.locator('#toggle-3d').click();await local.waitForFunction(()=>testMap.getPitch()>49&&!testMap.isMoving());
   assert.equal(await local.locator('#toggle-3d').textContent(),'2D');
-  await local.screenshot({path:path.join(root,'docs/mapbox-3d.png')});
+  // Mapbox rendering is asserted below; current PLATEAU screenshots are separate.
   await local.locator('#layer-buildings').uncheck();assert.equal(await local.evaluate(()=>testMap.getLayoutProperty('building-3d','visibility')),'none');
   await local.evaluate(()=>testMap.fire('error',{error:new Error('Simulated rendering failure')}));
-  assert.equal(await local.locator('body').evaluate(e=>e.classList.contains('mapbox-active')),false);assert.equal(await local.locator('#toggle-3d').isDisabled(),true);
+  assert.equal(await local.locator('body').evaluate(e=>e.classList.contains('mapbox-active')),false);assert.equal(await local.locator('#toggle-3d').isEnabled(),true);
   // file:// navigation is blocked by this managed Chromium's administrator policy.
   await b.close();assert.deepEqual(errors,[]);console.log('Desktop, mobile, selection, filters, downloads, imports, external-network-independent rendering, Mapbox 3D and rendering-failure fallback passed.');
 })().catch(e=>{console.error(e);process.exit(1);});
